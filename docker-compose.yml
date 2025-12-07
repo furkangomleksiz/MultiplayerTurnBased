@@ -1,0 +1,162 @@
+version: '3.8'
+
+services:
+  # Infrastructure Services
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - turnbased-network
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    networks:
+      - turnbased-network
+
+  # Databases
+  postgres-auth:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: authdb
+      POSTGRES_USER: authuser
+      POSTGRES_PASSWORD: authpass
+    volumes:
+      - postgres-auth-data:/var/lib/postgresql/data
+    networks:
+      - turnbased-network
+
+  postgres-game:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: gamedb
+      POSTGRES_USER: gameuser
+      POSTGRES_PASSWORD: gamepass
+    volumes:
+      - postgres-game-data:/var/lib/postgresql/data
+    networks:
+      - turnbased-network
+
+  postgres-leaderboard:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: leaderboarddb
+      POSTGRES_USER: leaderboarduser
+      POSTGRES_PASSWORD: leaderboardpass
+    volumes:
+      - postgres-leaderboard-data:/var/lib/postgresql/data
+    networks:
+      - turnbased-network
+
+  # Backend Services
+  discovery-service:
+    build:
+      context: ./backend/discovery-service
+      dockerfile: Dockerfile
+    ports:
+      - "8761:8761"
+    networks:
+      - turnbased-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8761/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  auth-service:
+    build:
+      context: ./backend/auth-service
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+      - postgres-auth
+      - discovery-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-auth:5432/authdb
+      SPRING_DATA_REDIS_HOST: redis
+    networks:
+      - turnbased-network
+
+  api-gateway:
+    build:
+      context: ./backend/api-gateway
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    depends_on:
+      - discovery-service
+      - auth-service
+    networks:
+      - turnbased-network
+
+  matchmaking-service:
+    build:
+      context: ./backend/matchmaking-service
+      dockerfile: Dockerfile
+    ports:
+      - "8082:8082"
+    depends_on:
+      - rabbitmq
+      - discovery-service
+    networks:
+      - turnbased-network
+
+  game-service:
+    build:
+      context: ./backend/game-service
+      dockerfile: Dockerfile
+    ports:
+      - "8083:8083"
+    depends_on:
+      - postgres-game
+      - rabbitmq
+      - discovery-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-game:5432/gamedb
+    networks:
+      - turnbased-network
+
+  leaderboard-service:
+    build:
+      context: ./backend/leaderboard-service
+      dockerfile: Dockerfile
+    ports:
+      - "8084:8084"
+    depends_on:
+      - postgres-leaderboard
+      - rabbitmq
+      - discovery-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-leaderboard:5432/leaderboarddb
+    networks:
+      - turnbased-network
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api-gateway
+    networks:
+      - turnbased-network
+
+volumes:
+  postgres-auth-data:
+  postgres-game-data:
+  postgres-leaderboard-data:
+
+networks:
+  turnbased-network:
+    driver: bridge
+
